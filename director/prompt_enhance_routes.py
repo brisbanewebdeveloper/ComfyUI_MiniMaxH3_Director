@@ -219,6 +219,7 @@ async def director_unload_model(request):
         async with aiohttp.ClientSession() as session:
             kwargs = {
                 "timeout": aiohttp.ClientTimeout(total=10),
+                "allow_redirects": False,
             }
             if payload is not None:
                 kwargs["json"] = payload

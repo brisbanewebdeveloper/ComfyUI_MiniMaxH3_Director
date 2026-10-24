@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import folder_paths
 
@@ -50,6 +52,16 @@ def validate_llm_url(url: str) -> str:
         raise ValueError("LLM URL must not contain embedded authentication")
 
     host = parsed.hostname.rstrip(".").lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    allowed = {
+        "http://127.0.0.1:11434", "http://localhost:11434", "http://ollama:11434",
+        "http://host.docker.internal:11434", "http://rtx4090.pihole:11434",
+        "http://192.168.10.105:11434", "http://192.168.18.64:11434",
+        "http://127.0.0.1:8080", "http://localhost:8080",
+    } | {x.strip() for x in os.environ.get("MINIMAX_LLM_ALLOWED_ORIGINS", "").split(',') if x.strip()}
+    targets = {((p := urlsplit(x)).scheme, p.hostname, p.port or (443 if p.scheme == "https" else 80)) for x in allowed}
+    if (parsed.scheme, host, port) not in targets:
+        raise ValueError("LLM destination not approved; configure MINIMAX_LLM_ALLOWED_ORIGINS before sending private prompts")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -79,6 +91,7 @@ def validate_llm_url(url: str) -> str:
     if parsed.scheme == "http":
         is_local_name = (
             host == "localhost"
+            or host == "rtx4090.pihole"
             or host.endswith(".localhost")
             or host.endswith(".local")
             or host in {"host.docker.internal", "gateway.docker.internal"}
@@ -90,3 +103,18 @@ def validate_llm_url(url: str) -> str:
                 "Plain HTTP LLM URLs must target a local service; use HTTPS for remote endpoints"
             )
     return value
+
+
+class _ApprovedLLMRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        validate_llm_url(new_url)
+        previous, following = urlsplit(request.full_url), urlsplit(new_url)
+        if (previous.scheme, previous.netloc) != (following.scheme, following.netloc):
+            raise ValueError("Cross-origin LLM redirect denied")
+        return super().redirect_request(request, fp, code, message, headers, new_url)
+
+
+def open_llm_url(request: Request | str, timeout: float = 10):
+    """Prevent redirects from sending prompts or keys outside the provider allowlist."""
+    validate_llm_url(request.full_url if isinstance(request, Request) else request)
+    return build_opener(ProxyHandler({}), _ApprovedLLMRedirect()).open(request, timeout=timeout)

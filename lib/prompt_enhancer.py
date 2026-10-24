@@ -36,7 +36,7 @@ from .prompt_enhance_templates import (
     resolve_enhance_template,
     patch_rv2v_vision_intro,
 )
-from .security import validate_llm_url
+from .security import open_llm_url, validate_llm_url
 from .task_prompts import resolve_task_key
 
 log = logging.getLogger("ComfyUI-MiniMaxH3-Director.prompt_enhancer")
@@ -273,7 +273,7 @@ def unload_llama_swap_model_sync(
             headers=llm_headers(API_FORMAT_OPENAI_COMPAT, include_json=False, api_key=api_key),
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_llm_url(req, timeout=timeout) as resp:
             if not (200 <= resp.status < 300):
                 body = resp.read().decode("utf-8", errors="replace")
                 return f"llama-swap HTTP {resp.status}: {body[:200]}"
@@ -785,7 +785,7 @@ def enhance_prompt_sync(
                 data=json.dumps(payload).encode("utf-8"),
                 headers=llm_headers(api_format, include_json=True, api_key=api_key),
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with open_llm_url(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8")), None
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:500]
@@ -975,6 +975,7 @@ async def list_llm_models(
                 async with session.get(
                     endpoint,
                     timeout=aiohttp.ClientTimeout(total=10),
+                    allow_redirects=False,
                 ) as resp:
                     if resp.status != 200:
                         text = await resp.text()
@@ -990,6 +991,7 @@ async def list_llm_models(
                 endpoint,
                 headers=llm_headers(api_format, include_json=False, api_key=api_key),
                 timeout=aiohttp.ClientTimeout(total=10),
+                allow_redirects=False,
             ) as resp:
                 if resp.status != 200:
                     text = await resp.text()
