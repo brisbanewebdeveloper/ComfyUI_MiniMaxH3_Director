@@ -220,6 +220,15 @@ class SegmentPlan:
     ref_image_size: str = "match"
     # Per-segment LoRA stack: [{name, strength, active}]. Empty = the node's model.
     loras: list = field(default_factory=list)
+    # Per-group audio switch. Off = follow timeline.output.audioMode.
+    audio_override: bool = False
+    audio_mode: str = "generate"
+    # v2v only. Off (default) keeps the stock v2v path, including old workflows.
+    remake_enabled: bool = False
+    remake_mode: str = "edit"
+    remake_lora: str = ""
+    remake_merged: bool = False
+    remake_pins: list = field(default_factory=list)
 
     @property
     def frame_count(self) -> int:
@@ -270,6 +279,7 @@ class DirectorPlan:
     selflift: dict | None = None
     semantic_bridge: dict | None = None
     face_refine: dict | None = None
+    vsr: dict | None = None
     # Sampling knobs stamped at execute time (first-pass cache fingerprint).
     sample_seed: int = 0
     sample_cfg: float = 1.0
@@ -910,6 +920,8 @@ def build_director_plan(
     continuity_mode = resolve_continuity_mode(timeline)
     continuity_redraw = resolve_continuity_redraw(timeline)
     continuity_keep_tail = resolve_continuity_keep_tail(timeline)
+    from .audio_export import segment_audio_settings
+
     for seg, (_start, _end, seg_data) in zip(segments, segment_ranges):
         seg.continuity_from_prev = resolve_segment_continuity_from_prev(
             seg_data if isinstance(seg_data, dict) else {},
@@ -917,6 +929,14 @@ def build_director_plan(
         )
         data = seg_data if isinstance(seg_data, dict) else {}
         seg.ref_image_size = resolve_ref_image_size(data, load_timeline)
+        seg.audio_override, seg.audio_mode = segment_audio_settings(data)
+        if seg.task_key == "v2v":
+            from .viggle_remake import read_remake_settings
+
+            spec = read_remake_settings(data, timeline)
+            seg.remake_enabled = bool(spec["enabled"])
+            seg.remake_mode = spec["mode"]
+            seg.remake_pins = list(spec["pins"])
 
     return DirectorPlan(
         frame_rate=float(timeline.get("frameRate") or frame_rate or 24),
@@ -1080,6 +1100,14 @@ def plan_summary(plan: DirectorPlan) -> str:
             face_line = None
         if face_line:
             lines.append(face_line)
+        try:
+            from .relay_vsr.pack import relay_vsr_report_line
+
+            vsr_line = relay_vsr_report_line(plan)
+        except Exception:
+            vsr_line = None
+        if vsr_line:
+            lines.append(vsr_line)
         if plan.continuity_enabled:
             pinned = [
                 seg.index + 1
@@ -1195,6 +1223,14 @@ def plan_summary(plan: DirectorPlan) -> str:
         face_line = None
     if face_line:
         lines.append(face_line)
+    try:
+        from .relay_vsr.pack import relay_vsr_report_line
+
+        vsr_line = relay_vsr_report_line(plan)
+    except Exception:
+        vsr_line = None
+    if vsr_line:
+        lines.append(vsr_line)
     if plan.run_indices is not None:
         selected = sorted(plan.run_indices)
         skipped = [i + 1 for i in range(plan.segment_count) if i not in plan.run_indices]

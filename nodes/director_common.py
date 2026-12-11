@@ -11,7 +11,9 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from ..director.audio_export import (
     AUDIO_MODE_GENERATE,
     build_director_audio_outputs,
+    output_segment_indices,
     resolve_audio_mode,
+    resolve_segment_audio_mode,
     source_audio_report_note,
 )
 from ..director.frame_align import pad_or_trim_frames
@@ -146,6 +148,21 @@ def director_perf_inputs() -> dict:
                 ),
             },
         ),
+        # 同样必须追加在 cache_name 之后（数组末尾）：前端按位置恢复
+        # widgets_values，插在中间会让旧工作流后面的控件取值整体错位。
+        "clear_vram_before_decode": (
+            "BOOLEAN",
+            {
+                "default": False,
+                "tooltip": (
+                    "解码前清理显存（只卸 DiT）：采样结束、视频 VAE 解码开始前，"
+                    "只卸载扩散模型（DiT），文本编码器与视频/音频 VAE 保持驻留，"
+                    "下一段不用重新加载 VAE。默认关。"
+                    "12GB 等小显存卡勾上可避免 DiT 权重与 VAE 解码抢显存导致的长时间空转；"
+                    "显存充裕的卡不用勾，否则下一段采样要多一次 DiT 加载。"
+                ),
+            },
+        ),
     }
 
 
@@ -221,6 +238,7 @@ def prepare_director_plan(
     semantic_bridge=None,
     refine=None,
     face_refine=None,
+    vsr=None,
 ):
     from ..director.external_groups import (
         build_plan_from_external_groups,
@@ -266,6 +284,7 @@ def prepare_director_plan(
         plan = _attach_semantic_bridge(plan, semantic_bridge)
         plan = _attach_refine(plan, refine)
         plan = _attach_face_refine(plan, face_refine)
+        plan = _attach_vsr(plan, vsr)
         log.info(
             "MiniMax H3 Director: external %s groups × %d (task=%s) | %s",
             family,
@@ -295,6 +314,7 @@ def prepare_director_plan(
     plan = _attach_semantic_bridge(plan, semantic_bridge)
     plan = _attach_refine(plan, refine)
     plan = _attach_face_refine(plan, face_refine)
+    plan = _attach_vsr(plan, vsr)
     log.info(plan_summary(plan).replace("\n", " | "))
     return plan
 
@@ -328,6 +348,13 @@ def _attach_face_refine(plan, face_refine):
     from ..director.face_refine.pack import normalize_face_refine_pack
 
     plan.face_refine = normalize_face_refine_pack(face_refine)
+    return plan
+
+
+def _attach_vsr(plan, vsr):
+    from ..director.relay_vsr.pack import normalize_relay_vsr_pack
+
+    plan.vsr = normalize_relay_vsr_pack(vsr)
     return plan
 
 
@@ -550,6 +577,7 @@ def finalize_director_outputs(
     else:
         pre_face_out = None
 
+    audio_seg_indices = output_segment_indices(plan) if split_layout else None
     pre_counts = segment_frame_counts
     if export_segments:
         released_slots = sorted(
@@ -573,11 +601,22 @@ def finalize_director_outputs(
                 segment_frame_counts = [
                     segment_frame_counts[i] for i in keep if i < len(segment_frame_counts)
                 ]
+            if audio_seg_indices:
+                audio_seg_indices = [
+                    audio_seg_indices[i] for i in keep if i < len(audio_seg_indices)
+                ]
 
     split_for_audio = split_layout
     audio_frame_end = frame_count if not split_for_audio else None
     audio_mode = resolve_audio_mode(plan)
-    use_generated = audio_mode == AUDIO_MODE_GENERATE
+    mode_indices = list(audio_seg_indices or []) if split_for_audio else output_segment_indices(plan)
+    plan_segs = list(getattr(plan, "segments", None) or [])
+    segment_audio_modes = [
+        resolve_segment_audio_mode(plan, plan_segs[i] if 0 <= i < len(plan_segs) else None)
+        for i in mode_indices
+    ]
+    mixed_audio = any(item != audio_mode for item in segment_audio_modes)
+    use_generated = audio_mode == AUDIO_MODE_GENERATE or mixed_audio
     # Prefer caller-provided export lengths (post continuity trim); else match IMAGE batches.
     if segment_frame_counts is None and segment_audios and split_for_audio:
         segment_frame_counts = [int(s.shape[0]) for s in images_out]
@@ -587,8 +626,10 @@ def finalize_director_outputs(
         export_segments=split_for_audio,
         output_frame_end=audio_frame_end,
         segment_audios=segment_audios if use_generated else None,
-        segment_frame_counts=segment_frame_counts if use_generated else None,
+        segment_frame_counts=segment_frame_counts if use_generated or mixed_audio else None,
+        segment_indices=audio_seg_indices if split_for_audio else None,
         audio_mode=audio_mode,
+        segment_audio_modes=segment_audio_modes if mixed_audio else None,
     )
     report = report + source_audio_report_note(
         plan,
@@ -598,6 +639,8 @@ def finalize_director_outputs(
         used_generated_audio=bool(use_generated and segment_audios),
         audio_mode=audio_mode,
         source_fallback=source_fallback,
+        segment_indices=mode_indices if mixed_audio else (audio_seg_indices if split_for_audio else None),
+        segment_audio_modes=segment_audio_modes if mixed_audio else None,
     )
 
     split_source_outputs = export_segments or (is_batch and not video_batch)

@@ -452,6 +452,8 @@ def build_gen_director_plan(
         source_video = cat_frames_variable_size(source_clips)
 
     segments: list[SegmentPlan] = []
+    from .audio_export import segment_audio_settings
+
     for idx, (start, end, seg_data) in enumerate(segment_ranges):
         if edit_mode == "global":
             seg_prompt = prompt
@@ -589,6 +591,9 @@ def build_gen_director_plan(
                 else None
             )
 
+        audio_on, audio_mode = segment_audio_settings(
+            seg_data if isinstance(seg_data, dict) else None
+        )
         segments.append(
             SegmentPlan(
                 index=idx,
@@ -606,6 +611,8 @@ def build_gen_director_plan(
                 continuity_from_prev=continuity_flags[idx],
                 ref_image_size=resolve_ref_image_size(seg_data, timeline),
                 loras=list((global_block if use_global else seg_data).get("loras") or []),
+                audio_override=audio_on,
+                audio_mode=audio_mode,
             )
         )
 

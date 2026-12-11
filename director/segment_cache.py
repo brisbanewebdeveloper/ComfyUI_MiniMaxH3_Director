@@ -325,6 +325,13 @@ def _segment_identity_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[
             else CONTINUITY_PIPELINE_ID
         ),
     }
+    # Only when the switch is on. Adding a false flag would miss every old cache.
+    if bool(getattr(seg, "remake_enabled", False)):
+        from .viggle_remake import remake_cache_identity
+
+        remake_ident = remake_cache_identity(seg)
+        if remake_ident is not None:
+            payload["remake"] = remake_ident
     if plan.continuity_enabled and bool(getattr(plan, "continuity_keep_tail", True)):
         payload["continuity_keep_tail"] = True
     witness = getattr(plan, "external_groups_witness", None)
@@ -383,6 +390,9 @@ def segment_cache_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[str,
     from .face_refine.pack import face_refine_fingerprint
 
     fp.update(face_refine_fingerprint(plan))
+    from .relay_vsr.pack import relay_vsr_fingerprint
+
+    fp.update(relay_vsr_fingerprint(plan))
     from .selflift.pack import selflift_fingerprint
 
     fp.update(selflift_fingerprint(plan))
